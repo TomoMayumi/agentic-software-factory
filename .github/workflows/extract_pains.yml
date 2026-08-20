@@ -78,18 +78,19 @@ jobs:
               input=prompt
           )
 
-          # 4. ファイルへの保存 (修正箇所)
+          # 4. ファイルへの保存 (リスト構造に対応した修正版)
           os.makedirs("output", exist_ok=True)
           with open("output/extracted_pains.md", "w", encoding="utf-8") as f:
               final_text = ""
-              # outputに含まれる全アイテムを安全に文字列化して結合
               for item in response.output:
-                  if hasattr(item, "text"):
-                      final_text += item.text + "\n\n"
-                  elif hasattr(item, "content"):
-                      final_text += item.content + "\n\n"
+                  # text または content 属性を安全に取得
+                  data = getattr(item, "text", getattr(item, "content", item))
+                  
+                  # データがリスト(配列)の場合は、すべて文字列化して改行でつなぐ
+                  if isinstance(data, list):
+                      final_text += "\n".join(str(i) for i in data) + "\n\n"
                   else:
-                      final_text += str(item) + "\n\n"
+                      final_text += str(data) + "\n\n"
               
               f.write(final_text)
               
