@@ -40,10 +40,8 @@ jobs:
           from openai import OpenAI
           from tavily import TavilyClient
 
-          # 1. クライアントの初期化 (サンプルコードの仕様に合わせる)
+          # 1. クライアントの初期化
           tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
-          
-          # AzureOpenAIではなく標準のOpenAIクラスにbase_urlを渡す
           client = OpenAI(
               base_url=os.environ["AZURE_OPENAI_ENDPOINT"],
               api_key=os.environ["AZURE_OPENAI_API_KEY"]
@@ -75,16 +73,25 @@ jobs:
 
           print(f"Generating report with model {os.environ['DEPLOYMENT_NAME']}...")
           
-          # サンプルコードの通り、responses.create と input を使用
           response = client.responses.create(
               model=os.environ["DEPLOYMENT_NAME"],
               input=prompt
           )
 
-          # 4. ファイルへの保存 (サンプルの response.output[0] を参照)
+          # 4. ファイルへの保存 (修正箇所)
           os.makedirs("output", exist_ok=True)
           with open("output/extracted_pains.md", "w", encoding="utf-8") as f:
-              f.write(response.output[0])
+              final_text = ""
+              # outputに含まれる全アイテムを安全に文字列化して結合
+              for item in response.output:
+                  if hasattr(item, "text"):
+                      final_text += item.text + "\n\n"
+                  elif hasattr(item, "content"):
+                      final_text += item.content + "\n\n"
+                  else:
+                      final_text += str(item) + "\n\n"
+              
+              f.write(final_text)
               
           print("Saved to output/extracted_pains.md")
           EOF
