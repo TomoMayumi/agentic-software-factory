@@ -32,7 +32,10 @@ jobs:
           # 1. 実行前にMarkdown内の変数プレースホルダーを画面入力値で置換する
           sed -i 's/${{ inputs.topic }}/${{ github.event.inputs.topic }}/g' .github/workflows/extract_pains.md
           
-          # 2. オプションなしで実行
+          # 2. Markdownをコンパイル（追加）
+          gh aw compile .github/workflows/extract_pains.md
+          
+          # 3. コンパイル済みのワークフローを実行
           gh aw run .github/workflows/extract_pains.md
 
       - name: 成果物をコミット＆プッシュ
