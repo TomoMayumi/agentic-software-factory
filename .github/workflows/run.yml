@@ -1,0 +1,40 @@
+name: Run Agent Workflow
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "検索キーワード"
+        required: false
+        default: "Web開発"
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: リポジトリをチェックアウト
+        uses: actions/checkout@v4
+
+      - name: GitHub Agentic Workflows CLI のセットアップ
+        run: |
+          gh extension install github/gh-aw
+
+      - name: エージェントワークフローの実行
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+        run: |
+          gh aw run .github/workflows/extract_pains.md --input topic="${{ github.event.inputs.topic }}"
+
+      - name: 成果物をコミット＆プッシュ
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Agent Bot"
+          git add output/extracted_pains.md
+          git commit -m "docs: generate pain points [skip ci]" || exit 0
+          git push
