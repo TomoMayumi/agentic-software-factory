@@ -8,8 +8,8 @@ on:
         required: false
         default: "Web開発"
 
-engine: openai
-model: gpt-4o # Azure AI Foundryのデプロイ名に合わせて指定
+engine: azure
+model: gpt-5.6-sol
 
 network:
   allowed:
