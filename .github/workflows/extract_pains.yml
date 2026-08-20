@@ -9,7 +9,7 @@ on:
         default: "Web開発"
 
 jobs:
-  agent-run:
+  extract-pains:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -18,19 +18,80 @@ jobs:
       - name: リポジトリのチェックアウト
         uses: actions/checkout@v4
 
-      - name: エージェントワークフローの実行
-        uses: actions/agent-action@v1  # または gh-aw のコンパイラ/実行アクション
+      - name: Pythonのセットアップ
+        uses: actions/setup-python@v5
         with:
-          workflow_file: .github/workflows/extract_pains.md
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: 依存ライブラリのインストール
+        run: |
+          pip install openai tavily-python
+
+      - name: 困りごとの抽出とレポート生成
         env:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          DEPLOYMENT_NAME: "gpt-5.6-sol"  # ご指定のAzureデプロイ名
+          API_VERSION: "2024-10-21"
+          TOPIC: ${{ github.event.inputs.topic }}
+        run: |
+          python - << 'EOF'
+          import os
+          from openai import AzureOpenAI
+          from tavily import TavilyClient
+
+          # 1. クライアントの初期化
+          tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+          azure = AzureOpenAI(
+              azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
+              api_key=os.environ["AZURE_OPENAI_API_KEY"],
+              api_version=os.environ["API_VERSION"]
+          )
+
+          topic = os.environ.get("TOPIC", "Web開発")
+          query = f'("{topic}" AND ("自動化したい" OR "使いづらい" OR "手作業で面倒" OR "こういうツールが欲しい")) site:x.com'
+          print(f"Searching Tavily for: {query}")
+
+          # 2. TavilyでX上の投稿を検索
+          search_res = tavily.search(query=query, max_results=8, search_depth="advanced")
+          raw_contents = "\n\n".join([f"URL: {r.get('url')}\nContent: {r.get('content')}" for r in search_res.get("results", [])])
+
+          # 3. Azure OpenAI (gpt-5.6-sol) で分析・抽出
+          prompt = f"""
+          あなたは製品企画を担当するリサーチエージェントです。
+          以下はX（Twitter）から収集された「{topic}」に関する生の声です。
+          ここから具体的な課題・不満・ペインポイントを抽出し、ソフトウェア開発の種となるレポートを作成してください。
+
+          【検索データ】
+          {raw_contents}
+
+          【出力フォーマット】
+          Markdown形式で出力してください。
+          - **課題の概要**
+          - **ユーザーの生の声・文脈**
+          - **解決可能なソフトウェア・ツールのアイデア**
+          """
+
+          print(f"Generating report with Azure OpenAI ({os.environ['DEPLOYMENT_NAME']})...")
+          response = azure.chat.completions.create(
+              model=os.environ["DEPLOYMENT_NAME"],
+              messages=[{"role": "user", "content": prompt}],
+              temperature=0.7
+          )
+
+          # 4. ファイルへの保存
+          os.makedirs("output", exist_ok=True)
+          with open("output/extracted_pains.md", "w", encoding="utf-8") as f:
+              f.write(response.choices[0].message.content)
+          print("Saved to output/extracted_pains.md")
+          EOF
 
       - name: 成果物をコミット＆プッシュ
         run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Agent Bot"
           git add output/extracted_pains.md
-          git commit -m "docs: update pain points from X" || exit 0
+          git commit -m "docs: extract pain points for ${{ github.event.inputs.topic }} [skip ci]" || exit 0
           git push
