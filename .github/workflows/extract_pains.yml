@@ -32,21 +32,21 @@ jobs:
           AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
           AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
-          DEPLOYMENT_NAME: "gpt-5.6-sol"  # ご指定のAzureデプロイ名
-          API_VERSION: "2024-10-21"
+          DEPLOYMENT_NAME: "gpt-5.6-sol"
           TOPIC: ${{ github.event.inputs.topic }}
         run: |
           python - << 'EOF'
           import os
-          from openai import AzureOpenAI
+          from openai import OpenAI
           from tavily import TavilyClient
 
-          # 1. クライアントの初期化
+          # 1. クライアントの初期化 (サンプルコードの仕様に合わせる)
           tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
-          azure = AzureOpenAI(
-              azure_endpoint=os.environ["AZURE_OPENAI_ENDPOINT"],
-              api_key=os.environ["AZURE_OPENAI_API_KEY"],
-              api_version=os.environ["API_VERSION"]
+          
+          # AzureOpenAIではなく標準のOpenAIクラスにbase_urlを渡す
+          client = OpenAI(
+              base_url=os.environ["AZURE_OPENAI_ENDPOINT"],
+              api_key=os.environ["AZURE_OPENAI_API_KEY"]
           )
 
           topic = os.environ.get("TOPIC", "Web開発")
@@ -57,7 +57,7 @@ jobs:
           search_res = tavily.search(query=query, max_results=8, search_depth="advanced")
           raw_contents = "\n\n".join([f"URL: {r.get('url')}\nContent: {r.get('content')}" for r in search_res.get("results", [])])
 
-          # 3. Azure OpenAI (gpt-5.6-sol) で分析・抽出
+          # 3. LLMで分析・抽出
           prompt = f"""
           あなたは製品企画を担当するリサーチエージェントです。
           以下はX（Twitter）から収集された「{topic}」に関する生の声です。
@@ -73,17 +73,19 @@ jobs:
           - **解決可能なソフトウェア・ツールのアイデア**
           """
 
-          print(f"Generating report with Azure OpenAI ({os.environ['DEPLOYMENT_NAME']})...")
-          response = azure.chat.completions.create(
+          print(f"Generating report with model {os.environ['DEPLOYMENT_NAME']}...")
+          
+          # サンプルコードの通り、responses.create と input を使用
+          response = client.responses.create(
               model=os.environ["DEPLOYMENT_NAME"],
-              messages=[{"role": "user", "content": prompt}],
-              temperature=0.7
+              input=prompt
           )
 
-          # 4. ファイルへの保存
+          # 4. ファイルへの保存 (サンプルの response.output[0] を参照)
           os.makedirs("output", exist_ok=True)
           with open("output/extracted_pains.md", "w", encoding="utf-8") as f:
-              f.write(response.choices[0].message.content)
+              f.write(response.output[0])
+              
           print("Saved to output/extracted_pains.md")
           EOF
 
