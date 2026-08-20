@@ -1,0 +1,36 @@
+name: Extract Pain Points from X
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "検索キーワードや注目分野"
+        required: false
+        default: "Web開発"
+
+jobs:
+  agent-run:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: リポジトリのチェックアウト
+        uses: actions/checkout@v4
+
+      - name: エージェントワークフローの実行
+        uses: actions/agent-action@v1  # または gh-aw のコンパイラ/実行アクション
+        with:
+          workflow_file: .github/workflows/extract_pains.md
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+
+      - name: 成果物をコミット＆プッシュ
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Agent Bot"
+          git add output/extracted_pains.md
+          git commit -m "docs: update pain points from X" || exit 0
+          git push
