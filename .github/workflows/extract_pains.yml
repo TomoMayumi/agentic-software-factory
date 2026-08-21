@@ -78,22 +78,25 @@ jobs:
               input=prompt
           )
 
-          # 4. ファイルへの保存 (リスト構造に対応した修正版)
+          # 4. ファイルへの保存
+          # response.output_text は各 output item 内の output_text パーツを
+          # 結合済みの純粋な文字列として返す（Responses API の標準プロパティ）。
+          final_text = getattr(response, "output_text", None)
+
+          if not final_text:
+              # フォールバック: output_text が無い場合は content パーツから直接文字列を抽出
+              parts = []
+              for item in getattr(response, "output", []):
+                  for content in getattr(item, "content", []) or []:
+                      text_value = getattr(content, "text", None)
+                      if text_value:
+                          parts.append(text_value)
+              final_text = "\n\n".join(parts)
+
           os.makedirs("output", exist_ok=True)
           with open("output/extracted_pains.md", "w", encoding="utf-8") as f:
-              final_text = ""
-              for item in response.output:
-                  # text または content 属性を安全に取得
-                  data = getattr(item, "text", getattr(item, "content", item))
-                  
-                  # データがリスト(配列)の場合は、すべて文字列化して改行でつなぐ
-                  if isinstance(data, list):
-                      final_text += "\n".join(str(i) for i in data) + "\n\n"
-                  else:
-                      final_text += str(data) + "\n\n"
-              
               f.write(final_text)
-              
+
           print("Saved to output/extracted_pains.md")
           EOF
 
