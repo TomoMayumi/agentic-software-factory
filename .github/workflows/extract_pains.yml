@@ -13,6 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      issues: write
 
     steps:
       - name: リポジトリのチェックアウト
@@ -25,7 +26,7 @@ jobs:
 
       - name: 依存ライブラリのインストール
         run: |
-          pip install openai tavily-python
+          pip install openai tavily-python requests
 
       - name: 困りごとの抽出とレポート生成
         env:
@@ -34,6 +35,8 @@ jobs:
           TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
           DEPLOYMENT_NAME: "gpt-5.6-sol"
           TOPIC: ${{ github.event.inputs.topic }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           python - << 'EOF'
           import os
@@ -109,6 +112,68 @@ jobs:
               env_file.write(f"OUTPUT_FILE={output_path}\n")
 
           print(f"Saved to {output_path}")
+
+          # 5. レポートから「独立して開発可能なソフトウェアアイデア」をJSON配列として再抽出
+          idea_prompt = f"""
+          以下はソフトウェア企画レポートです。ここに含まれる「解決可能なソフトウェア・ツールのアイデア」を
+          それぞれ独立して開発着手できる単位に分解し、JSON配列のみで出力してください（説明文やコードフェンスは不要）。
+
+          各要素のスキーマ:
+          {{
+            "title": "アイデアの短いタイトル",
+            "problem": "解決する課題の要約",
+            "target_users": "想定ユーザー",
+            "core_features": ["主要機能1", "主要機能2", "..."],
+            "mvp_scope": "最小構成(MVP)として最初に実装すべき範囲"
+          }}
+
+          【レポート】
+          {final_text}
+          """
+
+          idea_response = client.responses.create(
+              model=os.environ["DEPLOYMENT_NAME"],
+              input=idea_prompt
+          )
+          ideas_raw = getattr(idea_response, "output_text", "") or ""
+          # コードフェンスが混入した場合に備えて除去
+          ideas_raw = re.sub(r"^```(?:json)?|```$", "", ideas_raw.strip(), flags=re.MULTILINE).strip()
+
+          import json
+          try:
+              ideas = json.loads(ideas_raw)
+          except json.JSONDecodeError as e:
+              print(f"アイデアのJSON解析に失敗しました: {e}\n---\n{ideas_raw}")
+              ideas = []
+
+          # 6. アイデアごとに GitHub Issue を自動作成（後続の開発エージェントのトリガーとなる）
+          import requests
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          gh_headers = {
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+          }
+
+          for idea in ideas:
+              title = idea.get("title", "無題のアイデア")
+              body = (
+                  f"## 課題\n{idea.get('problem', '')}\n\n"
+                  f"## 想定ユーザー\n{idea.get('target_users', '')}\n\n"
+                  f"## 主要機能\n"
+                  + "\n".join(f"- {feat}" for feat in idea.get("core_features", []))
+                  + f"\n\n## MVPスコープ\n{idea.get('mvp_scope', '')}\n\n"
+                  f"---\n_元レポート: {output_path}_"
+              )
+              res = requests.post(
+                  f"https://api.github.com/repos/{repo}/issues",
+                  headers=gh_headers,
+                  json={"title": f"[Idea] {title}", "body": body, "labels": ["idea:auto"]},
+              )
+              if res.status_code >= 300:
+                  print(f"Issue作成に失敗しました ({title}): {res.status_code} {res.text}")
+              else:
+                  print(f"Issue作成: {title} -> {res.json().get('html_url')}")
           EOF
 
       - name: 成果物をコミット＆プッシュ

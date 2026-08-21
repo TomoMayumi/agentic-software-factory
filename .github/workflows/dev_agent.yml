@@ -1,0 +1,173 @@
+name: Auto Develop Software Idea
+
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "対象Issue番号（手動実行時）"
+        required: true
+
+jobs:
+  develop:
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      contains(github.event.issue.labels.*.name, 'idea:auto')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - name: Pythonのセットアップ
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 依存ライブラリのインストール
+        run: |
+          pip install openai requests
+
+      - name: Issue内容の取得とプロジェクト自動生成
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          DEPLOYMENT_NAME: "gpt-5.6-sol"
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          SOURCE_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.inputs.issue_number || github.event.issue.number }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from datetime import datetime, timezone
+
+          import requests
+          from openai import OpenAI
+
+          source_repo = os.environ["SOURCE_REPO"]
+          issue_number = os.environ["ISSUE_NUMBER"]
+          gh_headers = {
+              "Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+          }
+
+          # 1. 元IssueからアイデアIssue本文を取得
+          issue_res = requests.get(
+              f"https://api.github.com/repos/{source_repo}/issues/{issue_number}",
+              headers=gh_headers,
+          )
+          issue_res.raise_for_status()
+          issue = issue_res.json()
+          idea_title = issue["title"]
+          idea_body = issue["body"] or ""
+
+          # 2. アーキテクト兼コーダーエージェント: プロジェクト一式をJSONで生成
+          client = OpenAI(
+              base_url=os.environ["AZURE_OPENAI_ENDPOINT"],
+              api_key=os.environ["AZURE_OPENAI_API_KEY"],
+          )
+
+          build_prompt = f"""
+          あなたはソフトウェア開発チームのリードエンジニアです。
+          以下のアイデアをもとに、すぐに動かせる最小構成(MVP)のソフトウェアプロジェクト一式を生成してください。
+
+          【アイデア】
+          タイトル: {idea_title}
+          {idea_body}
+
+          【出力要件】
+          JSON以外の文字（説明文やコードフェンス）は一切出力しないこと。以下のスキーマに厳密に従うこと。
+          {{
+            "repo_name": "英数字とハイフンのみのリポジトリ名（スラッグ形式）",
+            "description": "リポジトリの説明（1行）",
+            "files": [
+              {{"path": "README.md", "content": "..."}},
+              {{"path": "src/...", "content": "..."}}
+            ]
+          }}
+
+          制約:
+          - 実際に動作する最小限のコード（言語・フレームワークは適切に選択）とREADME.mdを必ず含めること
+          - ファイル数は10個以内、各ファイルは簡潔にすること
+          - 秘密情報やAPIキーはコードに含めないこと
+          """
+
+          print(f"Generating project scaffold with model {os.environ['DEPLOYMENT_NAME']}...")
+          response = client.responses.create(
+              model=os.environ["DEPLOYMENT_NAME"],
+              input=build_prompt,
+          )
+          raw = getattr(response, "output_text", "") or ""
+          raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
+
+          try:
+              project = json.loads(raw)
+          except json.JSONDecodeError as e:
+              print(f"生成結果のJSON解析に失敗しました: {e}\n---\n{raw}")
+              sys.exit(1)
+
+          timestamp = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+          slug = re.sub(r"[^a-zA-Z0-9\-]+", "-", project.get("repo_name", "generated-app")).strip("-").lower() or "generated-app"
+          repo_name = f"{slug}-{timestamp}"
+          description = project.get("description", idea_title)
+
+          # 3. 新規リポジトリの作成（PATが必要。GITHUB_TOKENでは他リポジトリを作成できないため）
+          pat = os.environ.get("GH_PAT")
+          if not pat:
+              print("GH_PAT シークレットが未設定のため、新規リポジトリを作成できません。")
+              sys.exit(1)
+
+          pat_headers = {
+              "Authorization": f"Bearer {pat}",
+              "Accept": "application/vnd.github+json",
+          }
+          create_res = requests.post(
+              "https://api.github.com/user/repos",
+              headers=pat_headers,
+              json={"name": repo_name, "description": description, "private": False, "auto_init": False},
+          )
+          create_res.raise_for_status()
+          repo_info = create_res.json()
+          clone_url = repo_info["clone_url"]
+          html_url = repo_info["html_url"]
+          owner_login = repo_info["owner"]["login"]
+
+          # 4. ファイルを書き出してコミット＆プッシュ
+          work_dir = "generated_project"
+          os.makedirs(work_dir, exist_ok=True)
+          for f in project.get("files", []):
+              file_path = os.path.join(work_dir, f["path"])
+              os.makedirs(os.path.dirname(file_path) or work_dir, exist_ok=True)
+              with open(file_path, "w", encoding="utf-8") as fp:
+                  fp.write(f.get("content", ""))
+
+          push_url = clone_url.replace("https://", f"https://{owner_login}:{pat}@")
+          subprocess.run(["git", "init"], cwd=work_dir, check=True)
+          subprocess.run(["git", "config", "user.email", "action@github.com"], cwd=work_dir, check=True)
+          subprocess.run(["git", "config", "user.name", "GitHub Agent Bot"], cwd=work_dir, check=True)
+          subprocess.run(["git", "add", "."], cwd=work_dir, check=True)
+          subprocess.run(["git", "commit", "-m", f"feat: initial scaffold for {idea_title}"], cwd=work_dir, check=True)
+          subprocess.run(["git", "branch", "-M", "main"], cwd=work_dir, check=True)
+          subprocess.run(["git", "remote", "add", "origin", push_url], cwd=work_dir, check=True)
+          subprocess.run(["git", "push", "-u", "origin", "main"], cwd=work_dir, check=True)
+
+          print(f"新規リポジトリを作成しました: {html_url}")
+
+          # 5. 元Issueに結果をコメントしてクローズ
+          requests.post(
+              f"https://api.github.com/repos/{source_repo}/issues/{issue_number}/comments",
+              headers=gh_headers,
+              json={"body": f"自動開発が完了しました: {html_url}"},
+          )
+          requests.patch(
+              f"https://api.github.com/repos/{source_repo}/issues/{issue_number}",
+              headers=gh_headers,
+              json={"state": "closed", "labels": ["idea:auto", "developed"]},
+          )
+          EOF
