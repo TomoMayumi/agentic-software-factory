@@ -37,6 +37,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_PAT: ${{ secrets.GH_PAT }}
           SOURCE_REPO: ${{ github.repository }}
+          TARGET_ORG: agentic-software-factory-org
           ISSUE_NUMBER: ${{ github.event.inputs.issue_number || github.event.issue.number }}
         run: |
           python - << 'EOF'
@@ -127,8 +128,9 @@ jobs:
               "Authorization": f"Bearer {pat}",
               "Accept": "application/vnd.github+json",
           }
+          target_org = os.environ["TARGET_ORG"]
           create_res = requests.post(
-              "https://api.github.com/user/repos",
+              f"https://api.github.com/orgs/{target_org}/repos",
               headers=pat_headers,
               json={"name": repo_name, "description": description, "private": False, "auto_init": False},
           )
@@ -136,7 +138,7 @@ jobs:
           repo_info = create_res.json()
           clone_url = repo_info["clone_url"]
           html_url = repo_info["html_url"]
-          owner_login = repo_info["owner"]["login"]
+          owner_login = target_org
 
           # 4. ファイルを書き出してコミット＆プッシュ
           work_dir = "generated_project"
