@@ -69,11 +69,21 @@ jobs:
           【検索データ】
           {raw_contents}
 
+          【分析ルール】
+          - 単発の投稿や特定製品の一時的な障害を、そのまま市場の課題として扱わないこと
+          - 複数の投稿に共通する構造的な困りごとを優先し、似た課題は統合すること
+          - 投稿に書かれていない事実や数字を推測せず、根拠のURLと文脈を明示すること
+          - 課題は「誰が、どの状況で、何に困り、どんな結果になっているか」で具体化すること
+          - 解決策ではなく、まず解決すべき課題を中心に整理すること
+          - ソフトウェアで解決する価値が薄い候補は除外すること
+
           【出力フォーマット】
           Markdown形式で出力してください。
-          - **課題の概要**
-          - **ユーザーの生の声・文脈**
+          - **課題の概要**（対象ユーザー、状況、困りごと、影響）
+          - **共通性・深刻度の評価**
+          - **ユーザーの生の声・文脈**（引用または要約とURL）
           - **解決可能なソフトウェア・ツールのアイデア**
+          - **まだ分かっていないこと・検証方法**
           """
 
           print(f"Generating report with model {os.environ['DEPLOYMENT_NAME']}...")
@@ -113,19 +123,37 @@ jobs:
 
           print(f"Saved to {output_path}")
 
-          # 5. レポートから「独立して開発可能なソフトウェアアイデア」をJSON配列として再抽出
+          # 5. レポートから課題を審査し、十分な根拠がある候補だけをIssue化する
           idea_prompt = f"""
-          以下はソフトウェア企画レポートです。ここに含まれる「解決可能なソフトウェア・ツールのアイデア」を
-          それぞれ独立して開発着手できる単位に分解し、JSON配列のみで出力してください（説明文やコードフェンスは不要）。
+          あなたはプロダクトリサーチャー兼編集者です。以下のレポートを鵜呑みにせず、
+          そこから「複数のユーザーに起こり得る、ソフトウェアで検証・解決できる課題」を審査してください。
+          単発の不満、特定ユーザーだけの事情、単なるバグ報告、根拠のない推測は除外してください。
+          似た課題は1つに統合し、最大3件までに絞ってください。該当候補が無ければ空配列を返してください。
+
+          各候補について、投稿の根拠から一般化できる範囲と、まだ仮説にすぎない点を区別してください。
+          JSON配列のみで出力し、説明文やコードフェンスは不要です。
 
           各要素のスキーマ:
           {{
-            "title": "アイデアの短いタイトル",
-            "problem": "解決する課題の要約",
+            "title": "課題を主語にした短いタイトル（解決策の名前にしない）",
+            "problem": "誰が、どの状況で、何に困り、どんな影響を受けているか",
             "target_users": "想定ユーザー",
-            "core_features": ["主要機能1", "主要機能2", "..."],
-            "mvp_scope": "最小構成(MVP)として最初に実装すべき範囲"
+            "evidence": ["根拠となる投稿の要約とURL", "別の根拠の要約とURL"],
+            "evidence_count": 0,
+            "generality": "なぜ単発事例ではなく、他のユーザーにも起こり得るか",
+            "severity": "低・中・高のいずれかと、その理由",
+            "confidence": "低・中・高のいずれかと、その理由",
+            "software_opportunity": "この課題をソフトウェアで解決・検証する方向性",
+            "core_features": ["課題検証または解決に必要な主要機能1", "主要機能2"],
+            "mvp_scope": "最初に検証すべき最小範囲",
+            "open_questions": ["開発前に確認すべきこと1"]
           }}
+
+          採用基準:
+          - evidence_countはレポート内で独立した根拠が確認できる数。推測で水増ししないこと
+          - evidence_countが2未満、またはgeneralityを説明できない候補は除外すること
+          - 「特定サービスが一時的に落ちた」だけの候補は除外すること
+          - core_featuresは課題から直接導けるものに限定し、機能を盛りすぎないこと
 
           【レポート】
           {final_text}
@@ -156,13 +184,31 @@ jobs:
           }
 
           for idea in ideas:
+              if not isinstance(idea, dict):
+                  print(f"不正な候補のためIssue化をスキップ: {idea}")
+                  continue
+              try:
+                  evidence_count = int(idea.get("evidence_count", 0))
+              except (TypeError, ValueError):
+                  evidence_count = 0
+              if evidence_count < 2:
+                  print(f"根拠不足のためIssue化をスキップ: {idea.get('title', 'unknown')}")
+                  continue
               title = idea.get("title", "無題のアイデア")
               body = (
                   f"## 課題\n{idea.get('problem', '')}\n\n"
                   f"## 想定ユーザー\n{idea.get('target_users', '')}\n\n"
+                  f"## 根拠 ({evidence_count}件)\n"
+                  + "\n".join(f"- {evidence}" for evidence in idea.get("evidence", []))
+                  + f"\n\n## 一般化できる理由\n{idea.get('generality', '')}\n\n"
+                  f"## 深刻度・確度\n- 深刻度: {idea.get('severity', '')}\n- 確度: {idea.get('confidence', '')}\n\n"
+                  f"## ソフトウェアの機会\n{idea.get('software_opportunity', '')}\n\n"
                   f"## 主要機能\n"
                   + "\n".join(f"- {feat}" for feat in idea.get("core_features", []))
                   + f"\n\n## MVPスコープ\n{idea.get('mvp_scope', '')}\n\n"
+                  f"## 未解決の問い\n"
+                  + "\n".join(f"- {question}" for question in idea.get("open_questions", []))
+                  + "\n\n"
                   f"---\n_元レポート: {output_path}_"
               )
               res = requests.post(
