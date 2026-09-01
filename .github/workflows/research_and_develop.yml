@@ -41,6 +41,7 @@ jobs:
           import json
           import os
           import re
+          import sys
           from datetime import datetime, timezone
 
           import requests
@@ -48,6 +49,9 @@ jobs:
           from tavily import TavilyClient
 
           pain = os.environ["PAIN"]
+          pat = os.environ.get("GH_PAT")
+          if not pat:
+              raise SystemExit("GH_PAT シークレットが未設定です。repo 権限を持つFine-grained PATを GH_PAT に設定してください。")
           tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
           client = OpenAI(
               base_url=os.environ["AZURE_OPENAI_ENDPOINT"],
@@ -62,7 +66,11 @@ jobs:
           sources = []
           seen_urls = set()
           for query in queries:
-              result = tavily.search(query=query, max_results=5, search_depth="advanced")
+              try:
+                result = tavily.search(query=query, max_results=5, search_depth="advanced")
+              except Exception as error:
+                print(f"::warning::Tavily検索に失敗しました: {query}: {error}")
+                continue
               for item in result.get("results", []):
                   url = item.get("url", "")
                   if url and url not in seen_urls:
@@ -72,6 +80,9 @@ jobs:
                           "url": url,
                           "content": item.get("content", ""),
                       })
+                      if len(sources) < 2:
+                        raise SystemExit(f"既存手段を調査する根拠が不足しています。取得できた検索結果は{len(sources)}件です。")
+                      print(f"調査ソースを{len(sources)}件取得しました。")
 
           source_text = "\n\n".join(
               f"タイトル: {source['title']}\nURL: {source['url']}\n内容: {source['content']}"
@@ -124,7 +135,21 @@ jobs:
           try:
               proposal = json.loads(raw)
           except json.JSONDecodeError as error:
-              raise SystemExit(f"要件定義JSONの解析に失敗しました: {error}\n---\n{raw}")
+              retry = client.responses.create(
+                model=os.environ["DEPLOYMENT_NAME"],
+                input=(
+                  "次の内容を、先に指示されたスキーマに沿う有効なJSONオブジェクトだけへ修正してください。"
+                  "説明文やコードフェンスは不要です。\n\n" + raw
+                ),
+              )
+              raw = getattr(retry, "output_text", "") or ""
+              raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
+              try:
+                proposal = json.loads(raw)
+              except json.JSONDecodeError:
+                print(f"::error::要件定義JSONの解析に失敗しました: {error}")
+                print(raw)
+                sys.exit(1)
 
           timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
           safe_pain = re.sub(r"[^\w\-]+", "_", pain).strip("_") or "untitled"
@@ -165,9 +190,6 @@ jobs:
           issue_body += "\n\n## リスクと検証\n" + "\n".join(f"- {item}" for item in proposal.get("risks_and_validation", []))
           issue_body += f"\n\n---\n_調査レポート: {output_path}_"
 
-          pat = os.environ.get("GH_PAT")
-          if not pat:
-              raise SystemExit("GH_PAT シークレットが未設定のため、開発Issueを作成できません。")
           headers = {
               "Authorization": f"Bearer {pat}",
               "Accept": "application/vnd.github+json",
@@ -176,8 +198,12 @@ jobs:
               f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues",
               headers=headers,
               json={"title": f"[Idea] {proposal.get('title', pain)}", "body": issue_body, "labels": ["idea:auto"]},
+              timeout=30,
           )
-          issue_response.raise_for_status()
+          if not issue_response.ok:
+              print(f"::error::開発Issueの作成に失敗しました: HTTP {issue_response.status_code}")
+              print(issue_response.text)
+              sys.exit(1)
           print(f"開発Issueを作成しました: {issue_response.json().get('html_url')}")
           EOF
 
