@@ -152,8 +152,11 @@ jobs:
                 sys.exit(1)
 
           timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
-          safe_pain = re.sub(r"[^\w\-]+", "_", pain).strip("_") or "untitled"
-          output_path = f"output/{timestamp}_{safe_pain}_solution_research.md"
+          file_title = str(proposal.get("title") or pain)
+          safe_title = re.sub(r"[^\w\-]+", "_", file_title).strip("_") or "untitled"
+          # GitHub Actions runner上のファイル名上限を超えないよう、UTF-8バイト数で制限する。
+          safe_title = safe_title.encode("utf-8")[:80].decode("utf-8", errors="ignore").rstrip("_") or "untitled"
+          output_path = f"output/{timestamp}_{safe_title}_solution_research.md"
           report = f"""# 解決手段調査・開発要件\n\n## 困りごと\n{pain}\n\n## 調査した既存手段\n"""
           for solution in proposal.get("existing_solutions", []):
               report += (
