@@ -58,11 +58,32 @@ jobs:
               api_key=os.environ["AZURE_OPENAI_API_KEY"],
           )
 
-          queries = [
-              f"{pain} 解決 ツール サービス",
-              f"{pain} solution software tool",
-              f"{pain} alternative review pricing",
-          ]
+          keyword_response = client.responses.create(
+              model=os.environ["DEPLOYMENT_NAME"],
+              input=f"""
+              次の困りごとを、既存の解決手段を調査するためのWeb検索クエリ3件に変換してください。
+              困りごとが長文でも、対象ユーザー、業務・状況、解決したい作業を抽出して簡潔にしてください。
+              日本語の検索クエリを2件、英語の検索クエリを1件にし、それぞれ8語以内にしてください。
+              特定の製品名を推測して含めず、既存ツール、競合、レビューを見つけやすい語を選んでください。
+
+              【困りごと】
+              {pain}
+
+              {{"queries": ["日本語検索クエリ", "日本語検索クエリ", "English search query"]}}
+              JSONオブジェクトだけを返してください。説明文やコードフェンスは不要です。
+              """,
+          )
+          keywords_raw = getattr(keyword_response, "output_text", "") or ""
+          keywords_raw = re.sub(r"^```(?:json)?|```$", "", keywords_raw.strip(), flags=re.MULTILINE).strip()
+          try:
+              queries = json.loads(keywords_raw).get("queries", [])
+          except json.JSONDecodeError as error:
+              raise SystemExit(f"検索キーワードJSONの解析に失敗しました: {error}")
+          if not isinstance(queries, list) or len(queries) != 3 or not all(isinstance(query, str) and query.strip() for query in queries):
+              raise SystemExit("検索キーワードの生成結果が不正です。3件の検索クエリが必要です。")
+          queries = [query.strip() for query in queries]
+          print(f"検索クエリ: {queries}")
+
           sources = []
           seen_urls = set()
           for query in queries:
@@ -80,9 +101,9 @@ jobs:
                           "url": url,
                           "content": item.get("content", ""),
                       })
-                      if len(sources) < 2:
-                        raise SystemExit(f"既存手段を調査する根拠が不足しています。取得できた検索結果は{len(sources)}件です。")
-                      print(f"調査ソースを{len(sources)}件取得しました。")
+          if len(sources) < 2:
+              raise SystemExit(f"既存手段を調査する根拠が不足しています。取得できた検索結果は{len(sources)}件です。")
+          print(f"調査ソースを{len(sources)}件取得しました。")
 
           source_text = "\n\n".join(
               f"タイトル: {source['title']}\nURL: {source['url']}\n内容: {source['content']}"
