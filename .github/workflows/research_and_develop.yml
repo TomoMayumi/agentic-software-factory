@@ -165,10 +165,10 @@ jobs:
           issue_body += "\n\n## リスクと検証\n" + "\n".join(f"- {item}" for item in proposal.get("risks_and_validation", []))
           issue_body += f"\n\n---\n_調査レポート: {output_path}_"
 
-            pat = os.environ.get("GH_PAT")
-            if not pat:
+          pat = os.environ.get("GH_PAT")
+          if not pat:
               raise SystemExit("GH_PAT シークレットが未設定のため、開発Issueを作成できません。")
-            headers = {
+          headers = {
               "Authorization": f"Bearer {pat}",
               "Accept": "application/vnd.github+json",
           }
