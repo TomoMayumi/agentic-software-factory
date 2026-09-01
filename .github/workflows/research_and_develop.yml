@@ -1,0 +1,190 @@
+name: Research and Develop Better Tool
+
+on:
+  workflow_dispatch:
+    inputs:
+      pain:
+        description: "調査したい具体的な困りごと"
+        required: true
+
+jobs:
+  research-and-define:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+
+    steps:
+      - name: リポジトリのチェックアウト
+        uses: actions/checkout@v4
+
+      - name: Pythonのセットアップ
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 依存ライブラリのインストール
+        run: pip install openai tavily-python requests
+
+      - name: 既存手段の調査、要件定義、開発依頼の作成
+        env:
+          AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
+          AZURE_OPENAI_ENDPOINT: ${{ secrets.AZURE_OPENAI_ENDPOINT }}
+          TAVILY_API_KEY: ${{ secrets.TAVILY_API_KEY }}
+          DEPLOYMENT_NAME: "gpt-5.6-sol"
+          PAIN: ${{ inputs.pain }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python - << 'EOF'
+          import json
+          import os
+          import re
+          from datetime import datetime, timezone
+
+          import requests
+          from openai import OpenAI
+          from tavily import TavilyClient
+
+          pain = os.environ["PAIN"]
+          tavily = TavilyClient(api_key=os.environ["TAVILY_API_KEY"])
+          client = OpenAI(
+              base_url=os.environ["AZURE_OPENAI_ENDPOINT"],
+              api_key=os.environ["AZURE_OPENAI_API_KEY"],
+          )
+
+          queries = [
+              f"{pain} 解決 ツール サービス",
+              f"{pain} solution software tool",
+              f"{pain} alternative review pricing",
+          ]
+          sources = []
+          seen_urls = set()
+          for query in queries:
+              result = tavily.search(query=query, max_results=5, search_depth="advanced")
+              for item in result.get("results", []):
+                  url = item.get("url", "")
+                  if url and url not in seen_urls:
+                      seen_urls.add(url)
+                      sources.append({
+                          "title": item.get("title", ""),
+                          "url": url,
+                          "content": item.get("content", ""),
+                      })
+
+          source_text = "\n\n".join(
+              f"タイトル: {source['title']}\nURL: {source['url']}\n内容: {source['content']}"
+              for source in sources
+          )
+          prompt = f"""
+          あなたは証拠を重視するプロダクトマネージャー兼テックリードです。
+          次の困りごとを解決する新しいツールを作るべきか、調査結果だけを根拠に判断してください。
+
+          【困りごと】
+          {pain}
+
+          【Web調査結果】
+          {source_text}
+
+          以下のJSONオブジェクトだけを返してください。説明文やコードフェンスは不要です。
+          {{
+            "title": "提案を表す短いタイトル",
+            "problem_statement": "誰が、いつ、何に困り、どのような不利益があるか",
+            "existing_solutions": [
+              {{"name": "製品名または方法", "summary": "何を解決するか", "strengths": ["強み"], "limitations": ["根拠のある限界"], "evidence_url": "https://..."}}
+            ],
+            "market_gap": "既存手段で十分に満たされない、検証可能なギャップ。なければ空文字",
+            "build_recommendation": "build または do_not_build",
+            "recommendation_reason": "判断理由。根拠と仮説を区別すること",
+            "differentiated_experience": "作る場合に既存手段より明確に良くなる体験。作らない場合は空文字",
+            "target_users": "最初に対象とする具体的なユーザー",
+            "mvp_goal": "MVPでユーザーが達成できること",
+            "functional_requirements": ["検証可能な機能要件"],
+            "non_functional_requirements": ["セキュリティ、性能、運用など必要な非機能要件"],
+            "out_of_scope": ["MVPに含めない事項"],
+            "acceptance_criteria": ["受け入れ条件"],
+            "risks_and_validation": ["開発前または開発中に検証すべきリスク"],
+            "evidence_urls": ["https://..."]
+          }}
+
+          判断ルール:
+          - existing_solutionsはWeb調査結果にURLがあるものだけを記載し、少なくとも2件を調べること。不足時はdo_not_buildにすること
+          - 既存製品の単なる複製、根拠のない優位性、AIを使うこと自体を差別化として提案しないこと
+          - buildは、対象ユーザー、未充足ギャップ、より良い体験、MVPの全てを具体化できる場合だけにすること
+          - 機能要件は最大7件、受け入れ条件は最大6件に絞ること
+          """
+
+          response = client.responses.create(
+              model=os.environ["DEPLOYMENT_NAME"],
+              input=prompt,
+          )
+          raw = getattr(response, "output_text", "") or ""
+          raw = re.sub(r"^```(?:json)?|```$", "", raw.strip(), flags=re.MULTILINE).strip()
+          try:
+              proposal = json.loads(raw)
+          except json.JSONDecodeError as error:
+              raise SystemExit(f"要件定義JSONの解析に失敗しました: {error}\n---\n{raw}")
+
+          timestamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+          safe_pain = re.sub(r"[^\w\-]+", "_", pain).strip("_") or "untitled"
+          output_path = f"output/{timestamp}_{safe_pain}_solution_research.md"
+          report = f"""# 解決手段調査・開発要件\n\n## 困りごと\n{pain}\n\n## 調査した既存手段\n"""
+          for solution in proposal.get("existing_solutions", []):
+              report += (
+                  f"### {solution.get('name', '名称不明')}\n{solution.get('summary', '')}\n\n"
+                  f"- 強み: {'、'.join(solution.get('strengths', []))}\n"
+                  f"- 限界: {'、'.join(solution.get('limitations', []))}\n"
+                  f"- 根拠: {solution.get('evidence_url', '')}\n\n"
+              )
+          report += f"""## 新規開発の判断\n- 判断: {proposal.get('build_recommendation', '')}\n- 理由: {proposal.get('recommendation_reason', '')}\n- 未充足ギャップ: {proposal.get('market_gap', '')}\n- 差別化する体験: {proposal.get('differentiated_experience', '')}\n\n## 要件定義\n- 対象ユーザー: {proposal.get('target_users', '')}\n- MVPの目標: {proposal.get('mvp_goal', '')}\n\n### 機能要件\n"""
+          report += "\n".join(f"- {item}" for item in proposal.get("functional_requirements", []))
+          report += "\n\n### 非機能要件\n" + "\n".join(f"- {item}" for item in proposal.get("non_functional_requirements", []))
+          report += "\n\n### 対象外\n" + "\n".join(f"- {item}" for item in proposal.get("out_of_scope", []))
+          report += "\n\n### 受け入れ条件\n" + "\n".join(f"- {item}" for item in proposal.get("acceptance_criteria", []))
+          report += "\n\n### リスクと検証\n" + "\n".join(f"- {item}" for item in proposal.get("risks_and_validation", [])) + "\n"
+
+          os.makedirs("output", exist_ok=True)
+          with open(output_path, "w", encoding="utf-8") as file:
+              file.write(report)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
+              env_file.write(f"OUTPUT_FILE={output_path}\n")
+
+          if proposal.get("build_recommendation") != "build":
+              print("新規開発は推奨されません。調査レポートだけを保存します。")
+              raise SystemExit(0)
+
+          issue_body = f"""## 解決すべき課題\n{proposal.get('problem_statement', '')}\n\n## 既存手段の調査\n"""
+          for solution in proposal.get("existing_solutions", []):
+              issue_body += f"- **{solution.get('name', '')}**: {solution.get('summary', '')}（限界: {'、'.join(solution.get('limitations', []))}） {solution.get('evidence_url', '')}\n"
+          issue_body += f"""\n## 新規開発の根拠\n- 未充足ギャップ: {proposal.get('market_gap', '')}\n- 差別化する体験: {proposal.get('differentiated_experience', '')}\n- 判断理由: {proposal.get('recommendation_reason', '')}\n\n## 想定ユーザー\n{proposal.get('target_users', '')}\n\n## MVPスコープ\n{proposal.get('mvp_goal', '')}\n\n## 機能要件\n"""
+          issue_body += "\n".join(f"- {item}" for item in proposal.get("functional_requirements", []))
+          issue_body += "\n\n## 非機能要件\n" + "\n".join(f"- {item}" for item in proposal.get("non_functional_requirements", []))
+          issue_body += "\n\n## 対象外\n" + "\n".join(f"- {item}" for item in proposal.get("out_of_scope", []))
+          issue_body += "\n\n## 受け入れ条件\n" + "\n".join(f"- {item}" for item in proposal.get("acceptance_criteria", []))
+          issue_body += "\n\n## リスクと検証\n" + "\n".join(f"- {item}" for item in proposal.get("risks_and_validation", []))
+          issue_body += f"\n\n---\n_調査レポート: {output_path}_"
+
+            pat = os.environ.get("GH_PAT")
+            if not pat:
+              raise SystemExit("GH_PAT シークレットが未設定のため、開発Issueを作成できません。")
+            headers = {
+              "Authorization": f"Bearer {pat}",
+              "Accept": "application/vnd.github+json",
+          }
+          issue_response = requests.post(
+              f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/issues",
+              headers=headers,
+              json={"title": f"[Idea] {proposal.get('title', pain)}", "body": issue_body, "labels": ["idea:auto"]},
+          )
+          issue_response.raise_for_status()
+          print(f"開発Issueを作成しました: {issue_response.json().get('html_url')}")
+          EOF
+
+      - name: 調査レポートをコミット＆プッシュ
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Agent Bot"
+          git add "$OUTPUT_FILE"
+          git commit -m "docs: research solution for specified pain [skip ci]" || exit 0
+          git push
